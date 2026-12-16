@@ -494,7 +494,8 @@ namespace game_library {
     void add_tunaplay(std::vector<game_t> &out) {
       auto exe = tunaplay_program();
       if (!exe.empty()) {
-        out.push_back({"tunaplay", "tunaplay", "TunaPlay", "\"" + exe + "\"", {}, to_utf8(fs::path {platf::from_utf8(exe)}.parent_path().wstring())});
+        // --tv: open in the full-screen layout made for a controller, whatever TunaPlay was showing
+        out.push_back({"tunaplay", "tunaplay", "TunaPlay", "\"" + exe + "\" --tv", {}, to_utf8(fs::path {platf::from_utf8(exe)}.parent_path().wstring())});
       }
     }
 
