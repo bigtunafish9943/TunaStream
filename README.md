@@ -192,6 +192,11 @@ and every step was tightened:
   ran the game (Windows' Prefetch records), and a game newly installed counts as played. Games are taken off again
   when they're uninstalled or not played for a while. Covers for games from other stores come from Steam when the
   game is on Steam too. Apps you added yourself are never touched, and a synced game you delete stays deleted.
+- **TunaPlay gets a tile by itself.** If [TunaPlay](https://github.com/bigtunafish9943/TunaPlay), the game library in
+  this family, is on the PC, TunaStream adds it to the app list: open it on the TV and pick any game with the
+  controller. The tile follows TunaPlay if it moves and goes when TunaPlay does; delete it and it stays deleted.
+  The games marked as favourites in TunaPlay get tiles too (up to 30), started through TunaPlay so it keeps their
+  play time; they come and go as favourites are added and removed.
 - **The game's frame rate matches the stream** (on by default). With RivaTuner Statistics Server installed the
   cap is exact, 59.94 included; otherwise NVIDIA's frame cap is used. V-Sync is turned off in games while
   streaming on NVIDIA cards, since the TV paces the picture. Both go back as they were when the stream ends.

@@ -6,13 +6,14 @@
 
 // standard includes
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace game_library {
   /// A game found in one of the PC's game launchers, ready to add as an app.
   struct game_t {
-    std::string source;  ///< steam, epic, gog, ea, ubisoft, amazon, store or program
+    std::string source;  ///< steam, epic, gog, ea, ubisoft, amazon, tunaplay, store or program
     std::string id;  ///< The launcher's own id for the game
     std::string name;  ///< Name shown to the user
     std::string cmd;  ///< Command to run and track, when the game is started directly
@@ -31,6 +32,12 @@ namespace game_library {
 
   /// Only the games installed through Steam (see find_installed_games()).
   std::vector<game_t> find_steam_games();
+
+  /// TunaPlay, the game library in this family, when it is on this PC (also part of find_installed_games()).
+  std::optional<game_t> find_tunaplay();
+
+  /// TunaPlay's favourite games, each started through TunaPlay (`TunaPlay.exe --launch <id>`).
+  std::vector<game_t> tunaplay_favourites();
 
   /// Where Steam is installed, or empty when it isn't (or on platforms other than Windows).
   std::filesystem::path steam_dir();
