@@ -1218,7 +1218,7 @@ namespace proc {
    * the page wears now, from assets/themed; any other picture as it is.
    */
   std::string themed_app_image(const std::string &path) {
-    static const std::set<std::string> own {"desktop", "desktop-alt", "steam", "virtual_desktop", "input_only", "terminate"};
+    static const std::set<std::string> own {"desktop", "desktop-alt", "steam", "tunaplay", "virtual_desktop", "input_only", "terminate"};
     const std::filesystem::path p {path};
     std::error_code ec;
     if (!own.count(p.stem().string()) ||

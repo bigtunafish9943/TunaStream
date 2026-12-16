@@ -449,6 +449,55 @@ namespace game_library {
       return true;
     }
 
+    /**
+     * @brief Where TunaPlay (the game library in this family) is on this PC, or empty.
+     * @details TunaPlay installs per user, so it is looked for in each signed-in user's
+     *          start-up entry (which names wherever they run it from) and then in each
+     *          profile's own programs folder.
+     */
+    std::string tunaplay_program() {
+      std::error_code ec;
+      wchar_t sid[256];
+      for (DWORD i = 0;; ++i) {
+        DWORD length = 256;
+        if (RegEnumKeyExW(HKEY_USERS, i, sid, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+          break;
+        }
+        std::wstring s {sid};
+        if (!s.starts_with(L"S-1-5-21-") || s.ends_with(L"_Classes")) {
+          continue;
+        }
+        // "C:\...\TunaPlay.exe" --minimized
+        auto run = reg_string(HKEY_USERS, s + L"\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"TunaPlay");
+        if (run.size() > 2 && run.front() == L'"') {
+          if (auto end = run.find(L'"', 1); end != std::wstring::npos) {
+            fs::path exe {run.substr(1, end - 1)};
+            if (lower(exe.filename().string()) == "tunaplay.exe" && fs::exists(exe, ec)) {
+              return to_utf8(exe.wstring());
+            }
+          }
+        }
+      }
+      wchar_t profiles[MAX_PATH] {};
+      DWORD size = MAX_PATH;
+      if (GetProfilesDirectoryW(profiles, &size)) {
+        for (const auto &profile : fs::directory_iterator {fs::path {profiles}, ec}) {
+          auto exe = profile.path() / "AppData" / "Local" / "Programs" / "TunaPlay" / "TunaPlay.exe";
+          if (fs::exists(exe, ec)) {
+            return to_utf8(exe.wstring());
+          }
+        }
+      }
+      return {};
+    }
+
+    void add_tunaplay(std::vector<game_t> &out) {
+      auto exe = tunaplay_program();
+      if (!exe.empty()) {
+        out.push_back({"tunaplay", "tunaplay", "TunaPlay", "\"" + exe + "\"", {}, to_utf8(fs::path {platf::from_utf8(exe)}.parent_path().wstring())});
+      }
+    }
+
     /// Start menu folders for all users and for each user profile on this PC.
     std::vector<fs::path> start_menu_folders() {
       std::vector<fs::path> folders;
@@ -566,6 +615,7 @@ namespace game_library {
       find_gog_games(games);
       find_ubisoft_games(games);
       find_uninstall_games(games);
+      add_tunaplay(games);
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "Looking for installed games failed: "sv << e.what();
     }
@@ -607,7 +657,24 @@ namespace game_library {
   std::filesystem::path steam_dir() {
     return fs::path {steam_root_dir()};
   }
+
+  std::optional<game_t> find_tunaplay() {
+    std::vector<game_t> found;
+    try {
+      add_tunaplay(found);
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "Looking for TunaPlay failed: "sv << e.what();
+    }
+    if (found.empty()) {
+      return std::nullopt;
+    }
+    return found.front();
+  }
 #else
+  std::optional<game_t> find_tunaplay() {
+    return std::nullopt;
+  }
+
   std::vector<game_t> find_installed_games() {
     return {};
   }

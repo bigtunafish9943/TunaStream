@@ -10,6 +10,9 @@
  * or, for Steam, not played for N days. Apps added by hand are never touched, and a synced app the
  * user deletes stays deleted. Covers come the usual way (box_art): from Steam, by id or by name.
  * Nothing changes while someone is streaming.
+ *
+ * TunaPlay, the game library in this family, is different: it gets a tile of its own as soon as
+ * it is on this PC, whether or not game syncing is turned on (see sync_tunaplay()).
  */
 // standard includes
 #include <algorithm>
@@ -42,6 +45,8 @@ namespace fs = std::filesystem;
 namespace library_sync {
   namespace {
     constexpr std::size_t MAX_SYNCED = 40;
+    /// The "tuna-sync" mark of TunaPlay's own tile.
+    const std::string TUNAPLAY_KEY = "tunaplay:tunaplay";
 
     std::mutex lock;
     std::condition_variable wake;
@@ -313,6 +318,10 @@ namespace library_sync {
 
       // A synced app that's gone from the list was removed by the user: it stays removed
       for (auto it = state["synced"].begin(); it != state["synced"].end();) {
+        if (it.key() == TUNAPLAY_KEY) {
+          ++it;
+          continue;
+        }
         if (!synced_present.count(it.key())) {
           state["excluded"][it.key()] = now;
           it = state["synced"].erase(it);
@@ -347,6 +356,10 @@ namespace library_sync {
           continue;
         }
         const auto key = it->value("tuna-sync", "");
+        if (key == TUNAPLAY_KEY) {
+          ++it;  // TunaPlay's tile has its own rules (sync_tunaplay)
+          continue;
+        }
         auto g = installed.find(key);
         const bool gone = g == installed.end();
         const bool stale = !gone && known(key, g->second) && recent(key, g->second) < now - window;
@@ -363,6 +376,9 @@ namespace library_sync {
       // Add: the most recent first, up to the limit
       std::vector<std::pair<std::int64_t, std::string>> candidates;
       for (auto &[key, g] : installed) {
+        if (key == TUNAPLAY_KEY) {
+          continue;
+        }
         const auto when = recent(key, g);
         if (when < now - window || when == 0 || state["excluded"].contains(key) || synced_present.count(key) || names.count(lower(g.name))) {
           continue;
@@ -414,10 +430,102 @@ namespace library_sync {
       last_result = {{"at", now}, {"added", added}, {"removed", removed}, {"forced", forced}};
     }
 
+    /**
+     * TunaPlay's tile: added when TunaPlay appears on this PC, kept pointing at wherever
+     * TunaPlay is, and removed when TunaPlay is. This does not depend on game syncing being
+     * turned on. If the user deletes the tile it stays deleted, like any synced app.
+     */
+    void sync_tunaplay() {
+      if (proc::proc.running() || rtsp_stream::session_count() > 0) {
+        // Reloading the app list would end a game: next time
+        return;
+      }
+      const auto found = game_library::find_tunaplay();
+      auto state = load_state();
+      auto apps_tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+      auto &apps = apps_tree["apps"];
+      if (!apps.is_array()) {
+        return;
+      }
+
+      auto tile = apps.end();
+      bool same_name = false;
+      for (auto it = apps.begin(); it != apps.end(); ++it) {
+        if (it->value("tuna-sync", "") == TUNAPLAY_KEY) {
+          tile = it;
+        } else if (lower(it->value("name", "")) == "tunaplay") {
+          same_name = true;  // Added by hand: that one is the user's, leave everything alone
+        }
+      }
+
+      bool changed = false;
+      bool state_changed = false;
+      const char *what = "";
+      if (tile != apps.end()) {
+        if (!found) {
+          apps.erase(tile);
+          state["synced"].erase(TUNAPLAY_KEY);
+          changed = state_changed = true;
+          what = "removed (TunaPlay is no longer on this PC)";
+        } else if (tile->value("cmd", "") != found->cmd) {
+          (*tile)["cmd"] = found->cmd;
+          (*tile)["working-dir"] = found->working_dir;
+          changed = true;
+          what = "now points at where TunaPlay is";
+        }
+      } else if (state["synced"].contains(TUNAPLAY_KEY)) {
+        // It was added and is gone from the list: the user removed it
+        state["excluded"][TUNAPLAY_KEY] = now_s();
+        state["synced"].erase(TUNAPLAY_KEY);
+        state_changed = true;
+      } else if (found && !same_name && !state["excluded"].contains(TUNAPLAY_KEY)) {
+        nlohmann::json app {
+          {"name", found->name},
+          {"cmd", found->cmd},
+          {"working-dir", found->working_dir},
+          {"detached", nlohmann::json::array()},
+          {"image-path", "tunaplay.png"},
+          // TunaPlay stays for the whole session and starts the games itself
+          {"auto-detach", true},
+          {"wait-all", true},
+          {"exit-timeout", 5},
+          {"elevated", false},
+          {"exclude-global-prep-cmd", false},
+          {"exclude-global-state-cmd", false},
+          {"prep-cmd", nlohmann::json::array()},
+          {"state-cmd", nlohmann::json::array()},
+          {"scale-factor", 100},
+          {"allow-client-commands", true},
+          {"virtual-display", false},
+          {"terminate-on-pause", false},
+          {"tuna-sync", TUNAPLAY_KEY},
+        };
+        proc::migrate_apps(&apps_tree, &app);
+        state["synced"][TUNAPLAY_KEY] = now_s();
+        changed = state_changed = true;
+        what = "added";
+      }
+
+      if (changed) {
+        file_handler::write_file(config::stream.file_apps.c_str(), apps_tree.dump(4));
+        pairing_backup::save();
+        proc::refresh(config::stream.file_apps, false);
+        BOOST_LOG(info) << "TunaPlay's tile: "sv << what;
+      }
+      if (state_changed) {
+        save_state(state);
+      }
+    }
+
     void loop() {
       std::this_thread::sleep_for(20s);
       while (true) {
         bool forced = false;
+        try {
+          sync_tunaplay();
+        } catch (const std::exception &e) {
+          BOOST_LOG(warning) << "TunaPlay's tile: "sv << e.what();
+        }
         try {
           sync_once(false);
         } catch (const std::exception &e) {
