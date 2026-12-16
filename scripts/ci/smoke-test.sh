@@ -79,7 +79,17 @@ sc.exe delete SunshineService > /dev/null 2>&1
 echo "== Packaged program =="
 app="$work/app"
 mkdir -p "$app"
-unzip -q "$zip_path" -d "$app" || fail "could not unzip $zip_path"
+# GitHub's Windows machines do not always have unzip; 7-Zip and PowerShell are always there
+extract_zip() {
+  if command -v unzip > /dev/null 2>&1; then
+    unzip -q "$1" -d "$2"
+  elif command -v 7z > /dev/null 2>&1; then
+    7z x -y "-o$2" "$1" > /dev/null
+  else
+    powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath '$(cygpath -w "$1")' -DestinationPath '$(cygpath -w "$2")' -Force"
+  fi
+}
+extract_zip "$zip_path" "$app" || fail "could not unzip $zip_path"
 exe=$(find "$app" -iname "tunastream.exe" | head -n 1)
 if [ -z "$exe" ]; then
   fail "tunastream.exe found in the portable zip"
