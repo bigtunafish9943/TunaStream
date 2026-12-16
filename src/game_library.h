@@ -36,6 +36,9 @@ namespace game_library {
   /// TunaPlay, the game library in this family, when it is on this PC (also part of find_installed_games()).
   std::optional<game_t> find_tunaplay();
 
+  /// TunaPlay's favourite games, each started through TunaPlay (`TunaPlay.exe --launch <id>`).
+  std::vector<game_t> tunaplay_favourites();
+
   /// Where Steam is installed, or empty when it isn't (or on platforms other than Windows).
   std::filesystem::path steam_dir();
 }  // namespace game_library

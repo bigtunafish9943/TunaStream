@@ -659,6 +659,60 @@ namespace game_library {
     return fs::path {steam_root_dir()};
   }
 
+  std::vector<game_t> tunaplay_favourites() {
+    std::vector<game_t> out;
+    const auto program = find_tunaplay();
+    if (!program) {
+      return out;
+    }
+    // TunaPlay writes its favourites to <profile>\AppData\Roaming\TunaPlay\for-tunastream.json
+    std::error_code ec;
+    wchar_t profiles[MAX_PATH] {};
+    DWORD size = MAX_PATH;
+    if (!GetProfilesDirectoryW(profiles, &size)) {
+      return out;
+    }
+    fs::path newest;
+    fs::file_time_type newest_time {};
+    for (const auto &profile : fs::directory_iterator {fs::path {profiles}, ec}) {
+      auto file = profile.path() / "AppData" / "Roaming" / "TunaPlay" / "for-tunastream.json";
+      if (fs::exists(file, ec)) {
+        auto when = fs::last_write_time(file, ec);
+        if (newest.empty() || when > newest_time) {
+          newest = file;
+          newest_time = when;
+        }
+      }
+    }
+    if (newest.empty()) {
+      return out;
+    }
+    try {
+      auto text = read_file(newest);
+      auto list = nlohmann::json::parse(text);
+      // The program as TunaStream found it, without the --tv it opens TunaPlay with
+      auto exe = program->cmd.substr(0, program->cmd.find("\" --") + 1);
+      for (const auto &game : list.value("games", nlohmann::json::array())) {
+        const std::string id = game.value("id", "");
+        const std::string name = game.value("name", "");
+        // Ids are TunaPlay's own: letters, digits and a few marks; anything else is not used
+        const bool plain = !id.empty() && id.size() < 200 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+          return std::isalnum(c) || c == ':' || c == '.' || c == '_' || c == '-';
+        });
+        if (!plain || name.empty()) {
+          continue;
+        }
+        out.push_back({"tunaplay-game", id, name, exe + " --launch \"" + id + "\"", {}, program->working_dir});
+        if (out.size() >= 30) {
+          break;
+        }
+      }
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "Reading TunaPlay's favourites failed: "sv << e.what();
+    }
+    return out;
+  }
+
   std::optional<game_t> find_tunaplay() {
     std::vector<game_t> found;
     try {
@@ -674,6 +728,10 @@ namespace game_library {
 #else
   std::optional<game_t> find_tunaplay() {
     return std::nullopt;
+  }
+
+  std::vector<game_t> tunaplay_favourites() {
+    return {};
   }
 
   std::vector<game_t> find_installed_games() {

@@ -12,7 +12,8 @@
  * Nothing changes while someone is streaming.
  *
  * TunaPlay, the game library in this family, is different: it gets a tile of its own as soon as
- * it is on this PC, whether or not game syncing is turned on (see sync_tunaplay()).
+ * it is on this PC, whether or not game syncing is turned on, and so do the games marked as
+ * favourites in TunaPlay, started through it (see sync_tunaplay()).
  */
 // standard includes
 #include <algorithm>
@@ -318,7 +319,7 @@ namespace library_sync {
 
       // A synced app that's gone from the list was removed by the user: it stays removed
       for (auto it = state["synced"].begin(); it != state["synced"].end();) {
-        if (it.key() == TUNAPLAY_KEY) {
+        if (it.key() == TUNAPLAY_KEY || it.key().starts_with("tunaplay-game:")) {
           ++it;
           continue;
         }
@@ -356,8 +357,8 @@ namespace library_sync {
           continue;
         }
         const auto key = it->value("tuna-sync", "");
-        if (key == TUNAPLAY_KEY) {
-          ++it;  // TunaPlay's tile has its own rules (sync_tunaplay)
+        if (key == TUNAPLAY_KEY || key.starts_with("tunaplay-game:")) {
+          ++it;  // TunaPlay's tiles have their own rules (sync_tunaplay)
           continue;
         }
         auto g = installed.find(key);
@@ -506,11 +507,82 @@ namespace library_sync {
         what = "added";
       }
 
+      // TunaPlay's favourites, each a tile of its own
+      const auto favourites = found ? game_library::tunaplay_favourites() : std::vector<game_library::game_t> {};
+      std::set<std::string> wanted;
+      for (const auto &g : favourites) {
+        wanted.insert("tunaplay-game:" + g.id);
+      }
+      int added = 0;
+      int removed = 0;
+      std::set<std::string> present;
+      std::set<std::string> names;
+      for (auto it = apps.begin(); it != apps.end();) {
+        const auto key = it->value("tuna-sync", "");
+        if (key.starts_with("tunaplay-game:") && !wanted.count(key)) {
+          state["synced"].erase(key);
+          it = apps.erase(it);
+          ++removed;
+          continue;
+        }
+        if (!key.empty()) {
+          present.insert(key);
+        }
+        names.insert(lower(it->value("name", "")));
+        ++it;
+      }
+      for (auto it = state["synced"].begin(); it != state["synced"].end();) {
+        // Added before and gone from the list: the user removed it
+        if (it.key().starts_with("tunaplay-game:") && !present.count(it.key()) && wanted.count(it.key())) {
+          state["excluded"][it.key()] = now_s();
+          it = state["synced"].erase(it);
+          state_changed = true;
+        } else {
+          ++it;
+        }
+      }
+      for (const auto &g : favourites) {
+        const auto key = "tunaplay-game:" + g.id;
+        if (present.count(key) || state["excluded"].contains(key) || names.count(lower(g.name))) {
+          continue;
+        }
+        nlohmann::json app {
+          {"name", g.name},
+          {"cmd", g.cmd},
+          {"working-dir", g.working_dir},
+          {"detached", nlohmann::json::array()},
+          {"image-path", ""},
+          {"auto-detach", true},
+          {"wait-all", true},
+          {"exit-timeout", 5},
+          {"elevated", false},
+          {"exclude-global-prep-cmd", false},
+          {"exclude-global-state-cmd", false},
+          {"prep-cmd", nlohmann::json::array()},
+          {"state-cmd", nlohmann::json::array()},
+          {"scale-factor", 100},
+          {"allow-client-commands", true},
+          {"virtual-display", false},
+          {"terminate-on-pause", false},
+          {"tuna-sync", key},
+        };
+        proc::migrate_apps(&apps_tree, &app);
+        state["synced"][key] = now_s();
+        names.insert(lower(g.name));
+        ++added;
+      }
+      if (added || removed) {
+        changed = state_changed = true;
+        BOOST_LOG(info) << "TunaPlay favourites: added "sv << added << ", removed "sv << removed;
+      }
+
       if (changed) {
         file_handler::write_file(config::stream.file_apps.c_str(), apps_tree.dump(4));
         pairing_backup::save();
         proc::refresh(config::stream.file_apps, false);
-        BOOST_LOG(info) << "TunaPlay's tile: "sv << what;
+        if (*what) {
+          BOOST_LOG(info) << "TunaPlay's tile: "sv << what;
+        }
       }
       if (state_changed) {
         save_state(state);
