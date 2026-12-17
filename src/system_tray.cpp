@@ -499,6 +499,12 @@ namespace system_tray {
     shown = text;
     tooltip = text;
     tray.tooltip = tooltip.c_str();
+    // The last notification is still in the tray's fields; sent again, Windows would show it
+    // (and play its sound) every time the tooltip changes, like "App launched" every few seconds
+    // as the frame rate moves. Its click action stays.
+    tray.notification_title = nullptr;
+    tray.notification_text = nullptr;
+    tray.notification_icon = nullptr;
     tray_update(&tray);
   }
 
