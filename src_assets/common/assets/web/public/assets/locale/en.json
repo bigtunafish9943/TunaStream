@@ -137,6 +137,8 @@
     "site_address": "Web address",
     "site_bad": "That doesn't look like a web address. It should look like https://www.example.com.",
     "site_button": "Add a website",
+    "builtin_title": "Add back what TunaStream came with:",
+    "builtin_add": "Add {name} back",
     "site_lead": "Starting it from a TV or phone opens the site in this PC's own browser, signed in as you are here. With TunaReceive's picture-in-picture, you can watch it in a corner of the TV over another app. Ending the session leaves the browser open on the PC.",
     "site_name": "Name",
     "site_title": "Add a website",

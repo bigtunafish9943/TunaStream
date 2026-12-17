@@ -210,6 +210,14 @@
           <i class="fas fa-sort-alpha-up"></i> {{ $t('apps.alphabetize') }}
         </button>
       </div>
+      <!-- The apps TunaStream comes with, when they've been deleted -->
+      <section class="builtin-apps mt-3" v-if="builtin.length" aria-labelledby="builtin-title">
+        <span class="small fw-semibold me-2" id="builtin-title">{{ $t('apps.builtin_title') }}</span>
+        <button class="btn btn-sm btn-outline-primary me-2 mb-1" v-for="b in builtin" :key="b.name" @click="addBuiltin(b.name)" :disabled="actionDisabled || !!currentApp">
+          <i class="fas fa-rotate-left"></i> {{ $t('apps.builtin_add', { name: b.name }) }}
+        </button>
+        <p class="app-picker-warning mb-0" v-if="builtinError">{{ builtinError }}</p>
+      </section>
       <section class="card p-3 mt-4" aria-labelledby="sync-title">
         <div class="d-flex flex-wrap align-items-center gap-2">
           <div class="form-check form-switch mb-0">
@@ -650,6 +658,8 @@
     data() {
       return {
         apps: [],
+        builtin: [],
+        builtinError: "",
         sync: { enabled: false, days: 30, last: null, excluded: 0 },
         showEditForm: false,
         showPicker: false,
@@ -832,7 +842,30 @@
           this.hostName = r.host_name;
           this.hostUUID = r.host_uuid;
           this.listReordered = false;
+          return this.loadBuiltin();
         });
+      },
+      /** The apps TunaStream comes with (Desktop, Steam Big Picture), to add back once deleted. */
+      loadBuiltin() {
+        return fetch("./api/apps/builtin", { credentials: 'include' })
+          .then((r) => r.json())
+          .then((r) => { this.builtin = (r.apps || []).filter((a) => !a.present); })
+          .catch(() => { this.builtin = []; });
+      },
+      async addBuiltin(name) {
+        this.builtinError = "";
+        try {
+          const r = await fetch("./api/apps/builtin", {
+            credentials: 'include',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name }),
+          }).then((r) => r.json());
+          if (!r.status) this.builtinError = r.error || this.$t('apps.picker_failed');
+          await this.loadApps();
+        } catch (e) {
+          this.builtinError = this.$t('apps.picker_failed');
+        }
       },
       /** Look for games and programs on this PC and show them with checkboxes. */
       async openPicker() {
