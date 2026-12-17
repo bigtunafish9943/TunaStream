@@ -667,18 +667,13 @@ namespace game_library {
     return fs::path {steam_root_dir()};
   }
 
-  std::vector<game_t> tunaplay_favourites() {
-    std::vector<game_t> out;
-    const auto program = find_tunaplay();
-    if (!program) {
-      return out;
-    }
-    // TunaPlay writes its favourites to <profile>\AppData\Roaming\TunaPlay\for-tunastream.json
+  fs::path tunaplay_shared_file() {
+    // TunaPlay writes it to <profile>\AppData\Roaming\TunaPlay\for-tunastream.json
     std::error_code ec;
     wchar_t profiles[MAX_PATH] {};
     DWORD size = MAX_PATH;
     if (!GetProfilesDirectoryW(profiles, &size)) {
-      return out;
+      return {};
     }
     fs::path newest;
     fs::file_time_type newest_time {};
@@ -692,6 +687,16 @@ namespace game_library {
         }
       }
     }
+    return newest;
+  }
+
+  std::vector<game_t> tunaplay_favourites() {
+    std::vector<game_t> out;
+    const auto program = find_tunaplay();
+    if (!program) {
+      return out;
+    }
+    const auto newest = tunaplay_shared_file();
     if (newest.empty()) {
       return out;
     }
@@ -739,6 +744,10 @@ namespace game_library {
   }
 
   std::vector<game_t> tunaplay_favourites() {
+    return {};
+  }
+
+  std::filesystem::path tunaplay_shared_file() {
     return {};
   }
 
