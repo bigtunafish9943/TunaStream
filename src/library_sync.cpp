@@ -16,6 +16,7 @@
  * favourites in TunaPlay, started through it (see sync_tunaplay()).
  */
 // standard includes
+#include <optional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -591,25 +592,31 @@ namespace library_sync {
 
     void loop() {
       std::this_thread::sleep_for(20s);
+      // TunaPlay's tile is looked after every two minutes, so it turns up soon after TunaPlay
+      // is opened or installed; the stores' games every half hour, or when asked
+      std::optional<std::chrono::steady_clock::time_point> games_synced;
+      bool forced = false;
       while (true) {
-        bool forced = false;
         try {
           sync_tunaplay();
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "TunaPlay's tile: "sv << e.what();
         }
-        try {
-          sync_once(false);
-        } catch (const std::exception &e) {
-          BOOST_LOG(warning) << "Game library sync: "sv << e.what();
+        const auto now = std::chrono::steady_clock::now();
+        if (forced || !games_synced || now - *games_synced >= 30min) {
+          games_synced = now;
+          try {
+            sync_once(false);
+          } catch (const std::exception &e) {
+            BOOST_LOG(warning) << "Game library sync: "sv << e.what();
+          }
         }
         std::unique_lock lk {lock};
-        wake.wait_for(lk, 30min, [] {
+        wake.wait_for(lk, 2min, [] {
           return wake_requested;
         });
         forced = wake_requested;
         wake_requested = false;
-        (void) forced;
       }
     }
   }  // namespace

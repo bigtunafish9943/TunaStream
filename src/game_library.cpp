@@ -467,6 +467,14 @@ namespace game_library {
         if (!s.starts_with(L"S-1-5-21-") || s.ends_with(L"_Classes")) {
           continue;
         }
+        // Where TunaPlay last ran from (TunaPlay 1.46 and later note it each time it opens),
+        // so it is found even when it isn't installed or set to start with Windows
+        {
+          fs::path exe {reg_string(HKEY_USERS, s + L"\\Software\\TunaPlay", L"Program")};
+          if (!exe.empty() && lower(exe.filename().string()) == "tunaplay.exe" && fs::exists(exe, ec)) {
+            return to_utf8(exe.wstring());
+          }
+        }
         // "C:\...\TunaPlay.exe" --minimized
         auto run = reg_string(HKEY_USERS, s + L"\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"TunaPlay");
         if (run.size() > 2 && run.front() == L'"') {
