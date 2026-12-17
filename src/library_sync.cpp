@@ -13,7 +13,8 @@
  *
  * TunaPlay, the game library in this family, is different: it gets a tile of its own as soon as
  * it is on this PC, whether or not game syncing is turned on, and so do the games marked as
- * favourites in TunaPlay, started through it (see sync_tunaplay()).
+ * favourites in TunaPlay, started through it, and a "Continue: <game>" tile for the game played last
+ * in TunaPlay (see sync_tunaplay()).
  */
 // standard includes
 #include <optional>
@@ -49,6 +50,13 @@ namespace library_sync {
     constexpr std::size_t MAX_SYNCED = 40;
     /// The "tuna-sync" mark of TunaPlay's own tile.
     const std::string TUNAPLAY_KEY = "tunaplay:tunaplay";
+    /// The "Continue: <game>" tile, for the game played last in TunaPlay
+    const std::string CONTINUE_KEY = "tunaplay:continue";
+
+    /// TunaPlay's own tiles, which have their own rules (sync_tunaplay)
+    bool is_tunaplay_key(const std::string &key) {
+      return key == TUNAPLAY_KEY || key == CONTINUE_KEY || key.starts_with("tunaplay-game:");
+    }
 
     std::mutex lock;
     std::condition_variable wake;
@@ -320,7 +328,7 @@ namespace library_sync {
 
       // A synced app that's gone from the list was removed by the user: it stays removed
       for (auto it = state["synced"].begin(); it != state["synced"].end();) {
-        if (it.key() == TUNAPLAY_KEY || it.key().starts_with("tunaplay-game:")) {
+        if (is_tunaplay_key(it.key())) {
           ++it;
           continue;
         }
@@ -358,7 +366,7 @@ namespace library_sync {
           continue;
         }
         const auto key = it->value("tuna-sync", "");
-        if (key == TUNAPLAY_KEY || key.starts_with("tunaplay-game:")) {
+        if (is_tunaplay_key(key)) {
           ++it;  // TunaPlay's tiles have their own rules (sync_tunaplay)
           continue;
         }
@@ -575,6 +583,55 @@ namespace library_sync {
       if (added || removed) {
         changed = state_changed = true;
         BOOST_LOG(info) << "TunaPlay favourites: added "sv << added << ", removed "sv << removed;
+      }
+
+      // "Continue: <game>": the game played last in TunaPlay, one tile kept up to date
+      const auto last = found ? game_library::tunaplay_last_played() : std::nullopt;
+      auto carry_on = std::find_if(apps.begin(), apps.end(), [](const nlohmann::json &app) {
+        return app.value("tuna-sync", "") == CONTINUE_KEY;
+      });
+      if (carry_on != apps.end()) {
+        if (!last) {
+          apps.erase(carry_on);
+          state["synced"].erase(CONTINUE_KEY);
+          changed = state_changed = true;
+        } else if (const auto name = "Continue: "s + last->name; carry_on->value("name", "") != name || carry_on->value("cmd", "") != last->cmd) {
+          (*carry_on)["name"] = name;
+          (*carry_on)["cmd"] = last->cmd;
+          (*carry_on)["working-dir"] = last->working_dir;
+          changed = true;
+          BOOST_LOG(info) << "TunaPlay's Continue tile: now "sv << last->name;
+        }
+      } else if (state["synced"].contains(CONTINUE_KEY)) {
+        // It was added and is gone from the list: the user removed it
+        state["excluded"][CONTINUE_KEY] = now_s();
+        state["synced"].erase(CONTINUE_KEY);
+        state_changed = true;
+      } else if (last && !state["excluded"].contains(CONTINUE_KEY)) {
+        nlohmann::json app {
+          {"name", "Continue: "s + last->name},
+          {"cmd", last->cmd},
+          {"working-dir", last->working_dir},
+          {"detached", nlohmann::json::array()},
+          {"image-path", ""},
+          {"auto-detach", true},
+          {"wait-all", true},
+          {"exit-timeout", 5},
+          {"elevated", false},
+          {"exclude-global-prep-cmd", false},
+          {"exclude-global-state-cmd", false},
+          {"prep-cmd", nlohmann::json::array()},
+          {"state-cmd", nlohmann::json::array()},
+          {"scale-factor", 100},
+          {"allow-client-commands", true},
+          {"virtual-display", false},
+          {"terminate-on-pause", false},
+          {"tuna-sync", CONTINUE_KEY},
+        };
+        proc::migrate_apps(&apps_tree, &app);
+        state["synced"][CONTINUE_KEY] = now_s();
+        changed = state_changed = true;
+        BOOST_LOG(info) << "TunaPlay's Continue tile: added, for "sv << last->name;
       }
 
       if (changed) {

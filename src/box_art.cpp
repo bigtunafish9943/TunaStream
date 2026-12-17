@@ -431,7 +431,7 @@ namespace box_art {
         return {};
       }
       // A favourite's tile runs TunaPlay.exe --launch "<id>"
-      static const std::regex launch {R"(--launch\s+"([^"]+)")"};
+      static const std::regex launch {R"re(--launch\s+"([^"]+)")re"};
       std::smatch match;
       std::string found;
       if (std::regex_search(app.cmd, match, launch)) {

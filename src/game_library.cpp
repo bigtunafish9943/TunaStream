@@ -690,6 +690,42 @@ namespace game_library {
     return newest;
   }
 
+  namespace {
+    /// A game from TunaPlay's file, started through TunaPlay; nothing when it doesn't look right
+    std::optional<game_t> tunaplay_game(const nlohmann::json &game, const game_t &program) {
+      if (!game.is_object()) {
+        return std::nullopt;
+      }
+      const std::string id = game.value("id", "");
+      const std::string name = game.value("name", "");
+      // Ids are TunaPlay's own: letters, digits and a few marks; anything else is not used
+      const bool plain = !id.empty() && id.size() < 200 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == ':' || c == '.' || c == '_' || c == '-';
+      });
+      if (!plain || name.empty() || name.size() > 200) {
+        return std::nullopt;
+      }
+      // The program as TunaStream found it, without the --tv it opens TunaPlay with
+      auto exe = program.cmd.substr(0, program.cmd.find("\" --") + 1);
+      return game_t {"tunaplay-game", id, name, exe + " --launch \"" + id + "\"", {}, program.working_dir};
+    }
+  }  // namespace
+
+  std::optional<game_t> tunaplay_last_played() {
+    const auto program = find_tunaplay();
+    const auto file = tunaplay_shared_file();
+    if (!program || file.empty()) {
+      return std::nullopt;
+    }
+    try {
+      auto shared = nlohmann::json::parse(read_file(file));
+      return tunaplay_game(shared.value("last", nlohmann::json {}), *program);
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "Reading TunaPlay's last game failed: "sv << e.what();
+    }
+    return std::nullopt;
+  }
+
   std::vector<game_t> tunaplay_favourites() {
     std::vector<game_t> out;
     const auto program = find_tunaplay();
@@ -703,19 +739,12 @@ namespace game_library {
     try {
       auto text = read_file(newest);
       auto list = nlohmann::json::parse(text);
-      // The program as TunaStream found it, without the --tv it opens TunaPlay with
-      auto exe = program->cmd.substr(0, program->cmd.find("\" --") + 1);
       for (const auto &game : list.value("games", nlohmann::json::array())) {
-        const std::string id = game.value("id", "");
-        const std::string name = game.value("name", "");
-        // Ids are TunaPlay's own: letters, digits and a few marks; anything else is not used
-        const bool plain = !id.empty() && id.size() < 200 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
-          return std::isalnum(c) || c == ':' || c == '.' || c == '_' || c == '-';
-        });
-        if (!plain || name.empty()) {
+        auto found = tunaplay_game(game, *program);
+        if (!found) {
           continue;
         }
-        out.push_back({"tunaplay-game", id, name, exe + " --launch \"" + id + "\"", {}, program->working_dir});
+        out.push_back(*found);
         if (out.size() >= 30) {
           break;
         }
@@ -749,6 +778,10 @@ namespace game_library {
 
   std::filesystem::path tunaplay_shared_file() {
     return {};
+  }
+
+  std::optional<game_t> tunaplay_last_played() {
+    return std::nullopt;
   }
 
   std::vector<game_t> find_installed_games() {
