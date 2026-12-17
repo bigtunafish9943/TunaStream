@@ -2400,6 +2400,103 @@ namespace confighttp {
    * @details Body: {"apps": [{"name", "cmd", "detached", "workingDir"}]}. Refused while an app is
    *          running, because reloading the app list ends it.
    */
+  /**
+   * @brief The apps TunaStream comes with (Desktop, Steam Big Picture), and whether each is in the list.
+   * @details GET /api/apps/builtin. Lets a deleted one be added back from the Apps page.
+   */
+  void getBuiltinApps(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    try {
+      auto defaults = nlohmann::json::parse(file_handler::read_file(TUNASTREAM_ASSETS_DIR "/apps.json"));
+      auto current = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+      std::set<std::string> names;
+      for (const auto &app : current.value("apps", nlohmann::json::array())) {
+        names.insert(boost::algorithm::to_lower_copy(app.value("name", "")));
+      }
+      nlohmann::json list = nlohmann::json::array();
+      for (const auto &app : defaults.value("apps", nlohmann::json::array())) {
+        const auto name = app.value("name", "");
+        if (!name.empty()) {
+          list.push_back({{"name", name}, {"present", names.contains(boost::algorithm::to_lower_copy(name))}});
+        }
+      }
+      nlohmann::json output_tree;
+      output_tree["status"] = true;
+      output_tree["apps"] = list;
+      send_response(response, output_tree);
+    } catch (std::exception &e) {
+      BOOST_LOG(warning) << "GetBuiltinApps: "sv << e.what();
+      bad_request(response, request, e.what());
+    }
+  }
+
+  /**
+   * @brief Add back one of the apps TunaStream comes with, as it came.
+   * @details POST /api/apps/builtin, body {"name": "Desktop"}. Refused while an app is running,
+   *          because reloading the app list ends it.
+   */
+  void addBuiltinApp(resp_https_t response, req_https_t request) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    if (proc::proc.running()) {
+      output_tree["status"] = false;
+      output_tree["error"] = "A game is running. End the session first, then add apps.";
+      send_response(response, output_tree);
+      return;
+    }
+
+    try {
+      std::stringstream ss;
+      ss << request->content.rdbuf();
+      const auto wanted = nlohmann::json::parse(ss.str()).value("name", "");
+      auto defaults = nlohmann::json::parse(file_handler::read_file(TUNASTREAM_ASSETS_DIR "/apps.json"));
+      auto file_tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+
+      nlohmann::json found;
+      for (const auto &app : defaults.value("apps", nlohmann::json::array())) {
+        if (!wanted.empty() && app.value("name", "") == wanted) {
+          found = app;
+        }
+      }
+      if (found.is_null()) {
+        output_tree["status"] = false;
+        output_tree["error"] = "TunaStream doesn't come with an app of that name.";
+        send_response(response, output_tree);
+        return;
+      }
+      for (const auto &app : file_tree.value("apps", nlohmann::json::array())) {
+        if (boost::algorithm::iequals(app.value("name", ""), wanted)) {
+          output_tree["status"] = false;
+          output_tree["error"] = "That app is in the list already.";
+          send_response(response, output_tree);
+          return;
+        }
+      }
+
+      proc::migrate_apps(&file_tree, &found);
+      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
+      pairing_backup::save();
+      proc::refresh(config::stream.file_apps);
+      BOOST_LOG(info) << "Added back the built-in app "sv << wanted;
+
+      output_tree["status"] = true;
+      send_response(response, output_tree);
+    } catch (std::exception &e) {
+      BOOST_LOG(warning) << "AddBuiltinApp: "sv << e.what();
+      bad_request(response, request, e.what());
+    }
+  }
+
   void addApps(resp_https_t response, req_https_t request) {
     if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
       return;
@@ -4742,6 +4839,8 @@ namespace confighttp {
     server.resource["^/api/apps/discover$"]["GET"] = discoverApps;
     server.resource["^/api/other-hosts$"]["POST"] = setOtherHost;
     server.resource["^/api/apps/add-many$"]["POST"] = addApps;
+    server.resource["^/api/apps/builtin$"]["GET"] = getBuiltinApps;
+    server.resource["^/api/apps/builtin$"]["POST"] = addBuiltinApp;
     server.resource["^/api/logs$"]["GET"] = getLogs;
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
