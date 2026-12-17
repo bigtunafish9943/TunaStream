@@ -593,6 +593,9 @@ namespace proc {
         break;
     }
     _env["TUNASTREAM_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    // The screen the stream shows, like \\.\DISPLAY5 (empty when it is the PC's own monitor):
+    // a program that is already open, like TunaPlay, can move itself there
+    _env["TUNASTREAM_DISPLAY"] = this->virtual_display ? this->display_name : std::string {};
 
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
