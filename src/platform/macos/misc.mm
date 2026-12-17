@@ -253,6 +253,11 @@ namespace platf {
     return nullptr;
   }
 
+  bool run_as_signed_in_user(const std::function<void()> &work) {
+    work();
+    return true;
+  }
+
   wifi_survey_t wifi_survey(bool) {
     return {};
   }

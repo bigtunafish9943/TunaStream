@@ -441,6 +441,100 @@ namespace library_sync {
     }
 
     /**
+     * TunaPlay can ask for its tiles back after they were deleted (Settings > On the TV, in
+     * TunaPlay): it leaves tunastream-asks.json in its folder, {"bring_back": [keys]}, with keys of
+     * TunaPlay's own tiles only ("tunaplay-game:*" for all its favourites). Read once, then removed.
+     */
+    bool bring_back_asked(const fs::path &dir, nlohmann::json &state) {
+      if (dir.empty()) {
+        return false;
+      }
+      std::error_code ec;
+      const auto file = dir / "tunastream-asks.json";
+      if (!fs::exists(file, ec)) {
+        return false;
+      }
+      bool changed = false;
+      try {
+        std::ifstream in {file};
+        auto asks = nlohmann::json::parse(in);
+        for (const auto &key : asks.value("bring_back", nlohmann::json::array())) {
+          if (!key.is_string()) {
+            continue;
+          }
+          const auto wanted = key.get<std::string>();
+          for (auto it = state["excluded"].begin(); it != state["excluded"].end();) {
+            const bool match = wanted == "tunaplay-game:*" ? it.key().starts_with("tunaplay-game:") : it.key() == wanted;
+            if (match && is_tunaplay_key(it.key())) {
+              BOOST_LOG(info) << "TunaPlay asked for its tile back: "sv << it.key();
+              it = state["excluded"].erase(it);
+              changed = true;
+            } else {
+              ++it;
+            }
+          }
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "Reading TunaPlay's request failed: "sv << e.what();
+      }
+      fs::remove(file, ec);
+      return changed;
+    }
+
+    /**
+     * What TunaStream did with TunaPlay's tiles, for TunaPlay to show (Settings > On the TV):
+     * from-tunastream.json in TunaPlay's folder.
+     */
+    void tell_tunaplay(const fs::path &dir, const nlohmann::json &apps, const nlohmann::json &state, bool found) {
+      if (dir.empty()) {
+        return;
+      }
+      bool tile = false;
+      bool hand_added = false;
+      std::string carry_on;
+      int favourites = 0;
+      for (const auto &app : apps) {
+        const auto key = app.value("tuna-sync", "");
+        if (key == TUNAPLAY_KEY) {
+          tile = true;
+        } else if (key == CONTINUE_KEY) {
+          carry_on = app.value("name", "");
+        } else if (key.starts_with("tunaplay-game:")) {
+          ++favourites;
+        } else if (key.empty() && lower(app.value("name", "")) == "tunaplay") {
+          hand_added = true;
+        }
+      }
+      nlohmann::json removed = nlohmann::json::array();
+      const auto excluded = state.value("excluded", nlohmann::json::object());
+      for (auto it = excluded.begin(); it != excluded.end(); ++it) {
+        if (is_tunaplay_key(it.key())) {
+          removed.push_back(it.key());
+        }
+      }
+      nlohmann::json out {
+        {"version", PROJECT_VERSION},
+        {"at", now_s()},
+        {"found", found},
+        {"tile", tile},
+        {"hand_added", hand_added},
+        {"continue", carry_on},
+        {"favourites", favourites},
+        {"removed", removed},
+      };
+      std::error_code ec;
+      auto partial = dir / "from-tunastream.json.part";
+      {
+        std::ofstream file {partial, std::ios::trunc};
+        file << out.dump(2);
+        if (!file) {
+          return;
+        }
+      }
+      fs::rename(partial, dir / "from-tunastream.json", ec);
+    }
+
+    /**
      * TunaPlay's tile: added when TunaPlay appears on this PC, kept pointing at wherever
      * TunaPlay is, and removed when TunaPlay is. This does not depend on game syncing being
      * turned on. If the user deletes the tile it stays deleted, like any synced app.
@@ -457,6 +551,14 @@ namespace library_sync {
       if (!apps.is_array()) {
         return;
       }
+      // TunaPlay's folder, where it leaves its file for TunaStream and TunaStream answers
+      const auto shared_file = game_library::tunaplay_shared_file();
+      const auto tunaplay_dir = shared_file.empty() ? fs::path {} : shared_file.parent_path();
+      // Files in the user's own folder are read and written as that user, never as SYSTEM
+      bool asked_state_change = false;
+      platf::run_as_signed_in_user([&]() {
+        asked_state_change = bring_back_asked(tunaplay_dir, state);
+      });
 
       auto tile = apps.end();
       bool same_name = false;
@@ -642,9 +744,12 @@ namespace library_sync {
           BOOST_LOG(info) << "TunaPlay's tile: "sv << what;
         }
       }
-      if (state_changed) {
+      if (state_changed || asked_state_change) {
         save_state(state);
       }
+      platf::run_as_signed_in_user([&]() {
+        tell_tunaplay(tunaplay_dir, apps, state, found.has_value());
+      });
     }
 
     void loop() {
