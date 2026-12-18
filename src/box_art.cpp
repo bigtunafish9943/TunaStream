@@ -8,6 +8,11 @@
  *   1. a custom cover set in the Steam library (userdata/<user>/config/grid/<appid>p.png or .jpg)
  *   2. the cover Steam itself shows in the library (appcache/librarycache)
  *   3. Steam's store servers (library_600x900 artwork)
+ *
+ * Before any of that, TunaPlay's cover is used when TunaPlay is on this PC: it names a cover for
+ * each of its games (the picture chosen in TunaPlay, the store's, or one it found for an
+ * emulator game) in for-tunastream.json. Its favourites' tiles are matched by TunaPlay's id for
+ * the game; other tiles by the game's name.
  */
 // standard includes
 #include <algorithm>
@@ -346,7 +351,107 @@ namespace box_art {
     }
   }  // namespace
 
+  namespace {
+    /// TunaPlay's covers, by its id for the game and by the game's normalised name
+    struct tunaplay_covers_t {
+      std::map<std::string, std::string> by_id;
+      std::map<std::string, std::string> by_name;
+      fs::path file;
+      fs::file_time_type written {};
+      std::chrono::steady_clock::time_point checked;
+    } tunaplay;
+
+    /// A cover file TunaPlay named: a JPEG or PNG picture that is there now
+    bool usable_cover(const std::string &path) {
+      auto ext = fs::path {path}.extension().string();
+      std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return std::tolower(c);
+      });
+      if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") {
+        return false;
+      }
+      std::error_code ec;
+      auto size = fs::file_size(path, ec);
+      if (ec || size < 1024 || size > MAX_COVER_BYTES) {
+        return false;
+      }
+      std::ifstream in(fs::path {path}, std::ios::binary);
+      std::string head(8, '\0');
+      in.read(head.data(), 8);
+      const bool jpeg = (unsigned char) head[0] == 0xFF && (unsigned char) head[1] == 0xD8;
+      const bool png = head == "\x89PNG\r\n\x1a\n"s;
+      return in.gcount() == 8 && (jpeg || png);
+    }
+
+    /// TunaPlay's cover for an app: its favourites by id, anything else by name
+    std::string tunaplay_cover(const proc::ctx_t &app) {
+      std::lock_guard lg {lock};
+      const auto now = std::chrono::steady_clock::now();
+      if (now - tunaplay.checked > 30s) {
+        tunaplay.checked = now;
+        std::error_code ec;
+        const auto file = game_library::tunaplay_shared_file();
+        const auto written = file.empty() ? fs::file_time_type {} : fs::last_write_time(file, ec);
+        if (file != tunaplay.file || written != tunaplay.written) {
+          tunaplay = {};
+          tunaplay.checked = now;
+          tunaplay.file = file;
+          tunaplay.written = written;
+          if (!file.empty()) {
+            try {
+              std::ifstream in(file, std::ios::binary);
+              auto shared = nlohmann::json::parse(in);
+              auto add = [](const nlohmann::json &game, const char *key) {
+                const std::string path = game.value(key, "");
+                if (path.empty() || path.size() > 1000) {
+                  return;
+                }
+                const std::string id = game.value("id", "");
+                if (!id.empty()) {
+                  tunaplay.by_id.emplace(id, path);
+                }
+                const auto name = normalise(game.value("name", ""));
+                if (!name.empty()) {
+                  tunaplay.by_name.emplace(name, path);
+                }
+              };
+              for (const auto &game : shared.value("games", nlohmann::json::array())) {
+                add(game, "cover");
+              }
+              for (const auto &game : shared.value("covers", nlohmann::json::array())) {
+                add(game, "file");
+              }
+            } catch (const std::exception &e) {
+              BOOST_LOG(debug) << "Reading TunaPlay's covers failed: "sv << e.what();
+            }
+          }
+        }
+      }
+      if (tunaplay.by_id.empty() && tunaplay.by_name.empty()) {
+        return {};
+      }
+      // A favourite's tile runs TunaPlay.exe --launch "<id>"
+      static const std::regex launch {R"re(--launch\s+"([^"]+)")re"};
+      std::smatch match;
+      std::string found;
+      if (std::regex_search(app.cmd, match, launch)) {
+        if (auto it = tunaplay.by_id.find(match[1].str()); it != tunaplay.by_id.end()) {
+          found = it->second;
+        }
+      }
+      if (found.empty()) {
+        if (auto it = tunaplay.by_name.find(normalise(app.name)); it != tunaplay.by_name.end()) {
+          found = it->second;
+        }
+      }
+      return !found.empty() && usable_cover(found) ? found : std::string {};
+    }
+  }  // namespace
+
   std::string cover_for(const proc::ctx_t &app, bool allow_download) {
+    if (auto cover = tunaplay_cover(app); !cover.empty()) {
+      return cover;
+    }
     std::string id;
     try {
       id = steam_id_for(app, allow_download);

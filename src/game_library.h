@@ -39,6 +39,13 @@ namespace game_library {
   /// TunaPlay's favourite games, each started through TunaPlay (`TunaPlay.exe --launch <id>`).
   std::vector<game_t> tunaplay_favourites();
 
+  /// The file TunaPlay shares with TunaStream (its favourites and covers), the newest of any
+  /// user's, or empty when there is none.
+  std::filesystem::path tunaplay_shared_file();
+
+  /// The game played last in TunaPlay, started through TunaPlay, for the "Continue" tile.
+  std::optional<game_t> tunaplay_last_played();
+
   /// Where Steam is installed, or empty when it isn't (or on platforms other than Windows).
   std::filesystem::path steam_dir();
 }  // namespace game_library

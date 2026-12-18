@@ -975,6 +975,14 @@ namespace platf {
   std::unique_ptr<window_herder_t> herd_new_windows(const std::string &display_name, bool include_steam);
 
   /**
+   * @brief Do some work as the signed-in user, when TunaStream runs as SYSTEM (Windows): for
+   *        files in their own folders, so they are checked against what the user may do.
+   *        Elsewhere the work is just done.
+   * @return Whether the work was done.
+   */
+  bool run_as_signed_in_user(const std::function<void()> &work);
+
+  /**
    * @brief Shared PC mode: the windows the app opens are kept on the stream's display for as
    *        long as it runs, and its sound is sent to the stream's sound device while everything
    *        else keeps playing on the PC's own speakers.

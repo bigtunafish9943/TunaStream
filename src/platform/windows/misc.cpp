@@ -650,6 +650,10 @@ namespace platf {
     }
   }  // namespace
 
+  bool run_as_signed_in_user(const std::function<void()> &work) {
+    return as_signed_in_user(work);
+  }
+
   void quiet_notifications(bool quiet) {
     std::lock_guard lg {quiet_lock};
     std::error_code ec;

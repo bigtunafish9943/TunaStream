@@ -13,7 +13,8 @@
  *
  * TunaPlay, the game library in this family, is different: it gets a tile of its own as soon as
  * it is on this PC, whether or not game syncing is turned on, and so do the games marked as
- * favourites in TunaPlay, started through it (see sync_tunaplay()).
+ * favourites in TunaPlay, started through it, and a "Continue: <game>" tile for the game played last
+ * in TunaPlay (see sync_tunaplay()).
  */
 // standard includes
 #include <optional>
@@ -49,6 +50,13 @@ namespace library_sync {
     constexpr std::size_t MAX_SYNCED = 40;
     /// The "tuna-sync" mark of TunaPlay's own tile.
     const std::string TUNAPLAY_KEY = "tunaplay:tunaplay";
+    /// The "Continue: <game>" tile, for the game played last in TunaPlay
+    const std::string CONTINUE_KEY = "tunaplay:continue";
+
+    /// TunaPlay's own tiles, which have their own rules (sync_tunaplay)
+    bool is_tunaplay_key(const std::string &key) {
+      return key == TUNAPLAY_KEY || key == CONTINUE_KEY || key.starts_with("tunaplay-game:");
+    }
 
     std::mutex lock;
     std::condition_variable wake;
@@ -320,7 +328,7 @@ namespace library_sync {
 
       // A synced app that's gone from the list was removed by the user: it stays removed
       for (auto it = state["synced"].begin(); it != state["synced"].end();) {
-        if (it.key() == TUNAPLAY_KEY || it.key().starts_with("tunaplay-game:")) {
+        if (is_tunaplay_key(it.key())) {
           ++it;
           continue;
         }
@@ -358,7 +366,7 @@ namespace library_sync {
           continue;
         }
         const auto key = it->value("tuna-sync", "");
-        if (key == TUNAPLAY_KEY || key.starts_with("tunaplay-game:")) {
+        if (is_tunaplay_key(key)) {
           ++it;  // TunaPlay's tiles have their own rules (sync_tunaplay)
           continue;
         }
@@ -433,6 +441,100 @@ namespace library_sync {
     }
 
     /**
+     * TunaPlay can ask for its tiles back after they were deleted (Settings > On the TV, in
+     * TunaPlay): it leaves tunastream-asks.json in its folder, {"bring_back": [keys]}, with keys of
+     * TunaPlay's own tiles only ("tunaplay-game:*" for all its favourites). Read once, then removed.
+     */
+    bool bring_back_asked(const fs::path &dir, nlohmann::json &state) {
+      if (dir.empty()) {
+        return false;
+      }
+      std::error_code ec;
+      const auto file = dir / "tunastream-asks.json";
+      if (!fs::exists(file, ec)) {
+        return false;
+      }
+      bool changed = false;
+      try {
+        std::ifstream in {file};
+        auto asks = nlohmann::json::parse(in);
+        for (const auto &key : asks.value("bring_back", nlohmann::json::array())) {
+          if (!key.is_string()) {
+            continue;
+          }
+          const auto wanted = key.get<std::string>();
+          for (auto it = state["excluded"].begin(); it != state["excluded"].end();) {
+            const bool match = wanted == "tunaplay-game:*" ? it.key().starts_with("tunaplay-game:") : it.key() == wanted;
+            if (match && is_tunaplay_key(it.key())) {
+              BOOST_LOG(info) << "TunaPlay asked for its tile back: "sv << it.key();
+              it = state["excluded"].erase(it);
+              changed = true;
+            } else {
+              ++it;
+            }
+          }
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "Reading TunaPlay's request failed: "sv << e.what();
+      }
+      fs::remove(file, ec);
+      return changed;
+    }
+
+    /**
+     * What TunaStream did with TunaPlay's tiles, for TunaPlay to show (Settings > On the TV):
+     * from-tunastream.json in TunaPlay's folder.
+     */
+    void tell_tunaplay(const fs::path &dir, const nlohmann::json &apps, const nlohmann::json &state, bool found) {
+      if (dir.empty()) {
+        return;
+      }
+      bool tile = false;
+      bool hand_added = false;
+      std::string carry_on;
+      int favourites = 0;
+      for (const auto &app : apps) {
+        const auto key = app.value("tuna-sync", "");
+        if (key == TUNAPLAY_KEY) {
+          tile = true;
+        } else if (key == CONTINUE_KEY) {
+          carry_on = app.value("name", "");
+        } else if (key.starts_with("tunaplay-game:")) {
+          ++favourites;
+        } else if (key.empty() && lower(app.value("name", "")) == "tunaplay") {
+          hand_added = true;
+        }
+      }
+      nlohmann::json removed = nlohmann::json::array();
+      const auto excluded = state.value("excluded", nlohmann::json::object());
+      for (auto it = excluded.begin(); it != excluded.end(); ++it) {
+        if (is_tunaplay_key(it.key())) {
+          removed.push_back(it.key());
+        }
+      }
+      nlohmann::json out {
+        {"version", PROJECT_VERSION},
+        {"at", now_s()},
+        {"found", found},
+        {"tile", tile},
+        {"hand_added", hand_added},
+        {"continue", carry_on},
+        {"favourites", favourites},
+        {"removed", removed},
+      };
+      std::error_code ec;
+      auto partial = dir / "from-tunastream.json.part";
+      {
+        std::ofstream file {partial, std::ios::trunc};
+        file << out.dump(2);
+        if (!file) {
+          return;
+        }
+      }
+      fs::rename(partial, dir / "from-tunastream.json", ec);
+    }
+
+    /**
      * TunaPlay's tile: added when TunaPlay appears on this PC, kept pointing at wherever
      * TunaPlay is, and removed when TunaPlay is. This does not depend on game syncing being
      * turned on. If the user deletes the tile it stays deleted, like any synced app.
@@ -449,6 +551,14 @@ namespace library_sync {
       if (!apps.is_array()) {
         return;
       }
+      // TunaPlay's folder, where it leaves its file for TunaStream and TunaStream answers
+      const auto shared_file = game_library::tunaplay_shared_file();
+      const auto tunaplay_dir = shared_file.empty() ? fs::path {} : shared_file.parent_path();
+      // Files in the user's own folder are read and written as that user, never as SYSTEM
+      bool asked_state_change = false;
+      platf::run_as_signed_in_user([&]() {
+        asked_state_change = bring_back_asked(tunaplay_dir, state);
+      });
 
       auto tile = apps.end();
       bool same_name = false;
@@ -577,6 +687,55 @@ namespace library_sync {
         BOOST_LOG(info) << "TunaPlay favourites: added "sv << added << ", removed "sv << removed;
       }
 
+      // "Continue: <game>": the game played last in TunaPlay, one tile kept up to date
+      const auto last = found ? game_library::tunaplay_last_played() : std::nullopt;
+      auto carry_on = std::find_if(apps.begin(), apps.end(), [](const nlohmann::json &app) {
+        return app.value("tuna-sync", "") == CONTINUE_KEY;
+      });
+      if (carry_on != apps.end()) {
+        if (!last) {
+          apps.erase(carry_on);
+          state["synced"].erase(CONTINUE_KEY);
+          changed = state_changed = true;
+        } else if (const auto name = "Continue: "s + last->name; carry_on->value("name", "") != name || carry_on->value("cmd", "") != last->cmd) {
+          (*carry_on)["name"] = name;
+          (*carry_on)["cmd"] = last->cmd;
+          (*carry_on)["working-dir"] = last->working_dir;
+          changed = true;
+          BOOST_LOG(info) << "TunaPlay's Continue tile: now "sv << last->name;
+        }
+      } else if (state["synced"].contains(CONTINUE_KEY)) {
+        // It was added and is gone from the list: the user removed it
+        state["excluded"][CONTINUE_KEY] = now_s();
+        state["synced"].erase(CONTINUE_KEY);
+        state_changed = true;
+      } else if (last && !state["excluded"].contains(CONTINUE_KEY)) {
+        nlohmann::json app {
+          {"name", "Continue: "s + last->name},
+          {"cmd", last->cmd},
+          {"working-dir", last->working_dir},
+          {"detached", nlohmann::json::array()},
+          {"image-path", ""},
+          {"auto-detach", true},
+          {"wait-all", true},
+          {"exit-timeout", 5},
+          {"elevated", false},
+          {"exclude-global-prep-cmd", false},
+          {"exclude-global-state-cmd", false},
+          {"prep-cmd", nlohmann::json::array()},
+          {"state-cmd", nlohmann::json::array()},
+          {"scale-factor", 100},
+          {"allow-client-commands", true},
+          {"virtual-display", false},
+          {"terminate-on-pause", false},
+          {"tuna-sync", CONTINUE_KEY},
+        };
+        proc::migrate_apps(&apps_tree, &app);
+        state["synced"][CONTINUE_KEY] = now_s();
+        changed = state_changed = true;
+        BOOST_LOG(info) << "TunaPlay's Continue tile: added, for "sv << last->name;
+      }
+
       if (changed) {
         file_handler::write_file(config::stream.file_apps.c_str(), apps_tree.dump(4));
         pairing_backup::save();
@@ -585,9 +744,12 @@ namespace library_sync {
           BOOST_LOG(info) << "TunaPlay's tile: "sv << what;
         }
       }
-      if (state_changed) {
+      if (state_changed || asked_state_change) {
         save_state(state);
       }
+      platf::run_as_signed_in_user([&]() {
+        tell_tunaplay(tunaplay_dir, apps, state, found.has_value());
+      });
     }
 
     void loop() {

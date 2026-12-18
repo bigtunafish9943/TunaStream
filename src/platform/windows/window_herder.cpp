@@ -299,6 +299,9 @@ namespace platf {
       return true;
     }
 
+    /// Whether a TunaPlay.exe started since `since` (a FILETIME as a number) is running
+    bool tunaplay_started_since(std::uint64_t since);
+
     // The process that started this one, or 0 if it can't be found
     DWORD parent_of(DWORD pid) {
       HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -365,6 +368,28 @@ namespace platf {
 
     std::uint64_t to_u64(const FILETIME &time) {
       return (std::uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    }
+
+    bool tunaplay_started_since(std::uint64_t since) {
+      HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+      if (snapshot == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      auto close = util::fail_guard([snapshot]() {
+        CloseHandle(snapshot);
+      });
+      PROCESSENTRY32W entry {};
+      entry.dwSize = sizeof(entry);
+      for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        if (_wcsicmp(entry.szExeFile, L"tunaplay.exe") != 0) {
+          continue;
+        }
+        process_info_t info;
+        if (process_info(entry.th32ProcessID, info) && to_u64(info.created) >= since) {
+          return true;
+        }
+      }
+      return false;
     }
 
     // Moves a window onto the target display, keeping it maximised or full screen if it was
@@ -657,6 +682,19 @@ namespace platf {
         }
       }
 
+      /// A TunaPlay was started for this stream (checked at most every few seconds)
+      bool stream_has_tunaplay() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - tunaplay_checked > 3s) {
+          tunaplay_checked = now;
+          tunaplay_in_stream = tunaplay_started_since(launched_at);
+        }
+        return tunaplay_in_stream;
+      }
+
+      std::chrono::steady_clock::time_point tunaplay_checked {};
+      bool tunaplay_in_stream = false;
+
       /// Whether a process belongs to the streamed app rather than to the person at the PC
       bool belongs_to_stream(DWORD pid, const process_info_t &proc) {
         if (to_u64(proc.created) < launched_at) {
@@ -676,6 +714,11 @@ namespace platf {
             return false;
           }
           if (is_launcher(parent.exe)) {
+            return true;
+          }
+          // TunaPlay open before the stream, which a TunaPlay started for the stream handed it
+          // to: the games it starts now are the stream's
+          if (parent.exe == L"tunaplay.exe" && stream_has_tunaplay()) {
             return true;
           }
           if (to_u64(parent.created) < launched_at) {
