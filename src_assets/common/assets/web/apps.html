@@ -244,6 +244,21 @@
           <button class="btn btn-link btn-sm p-0 align-baseline" @click="forgetRemoved">{{ $t('apps.sync_forget') }}</button>
         </p>
       </section>
+      <!-- TunaPlay's tiles: its own, Continue, and its favourites -->
+      <section class="card p-3 mt-3" aria-labelledby="tunaplay-title" v-if="sync.tunaplay && (sync.tunaplay.found || sync.tunaplay.tile || sync.tunaplay.favourites)">
+        <h2 class="h6 fw-semibold mb-1" id="tunaplay-title">{{ $t('apps.tunaplay_title') }}</h2>
+        <p class="small text-muted mb-2" style="max-width: 75ch">{{ sync.tunaplay.found ? $t('apps.tunaplay_found') : $t('apps.tunaplay_missing') }}</p>
+        <ul class="small mb-0 ps-3">
+          <li>{{ sync.tunaplay.tile ? $t('apps.tunaplay_tile_on') : sync.tunaplay.hand_added ? $t('apps.tunaplay_tile_hand') : tunaplayRemoved('tunaplay:tunaplay') ? $t('apps.tunaplay_tile_deleted') : $t('apps.tunaplay_tile_soon') }}</li>
+          <li>{{ sync.tunaplay.continue ? $t('apps.tunaplay_continue', { name: sync.tunaplay.continue }) : tunaplayRemoved('tunaplay:continue') ? $t('apps.tunaplay_continue_deleted') : $t('apps.tunaplay_continue_none') }}</li>
+          <li>{{ $t('apps.tunaplay_favourites', { n: sync.tunaplay.favourites }) }}</li>
+        </ul>
+        <div class="mt-2" v-if="(sync.tunaplay.removed || []).length">
+          <button class="btn btn-sm btn-outline-primary" @click="postSync({ bringBackTunaPlay: true })">
+            <i class="fas fa-rotate-left"></i> {{ $t('apps.tunaplay_bring_back', { n: sync.tunaplay.removed.length }) }}
+          </button>
+        </div>
+      </section>
 
       <details class="app-more app-tips mt-4">
         <summary>{{ $t('apps.tips_title') }}</summary>
@@ -733,6 +748,9 @@
       },
       forgetRemoved() {
         this.postSync({ forgetRemoved: true });
+      },
+      tunaplayRemoved(key) {
+        return ((this.sync.tunaplay && this.sync.tunaplay.removed) || []).includes(key);
       },
       onDragStart(e, idx) {
         if (this.showEditForm) {

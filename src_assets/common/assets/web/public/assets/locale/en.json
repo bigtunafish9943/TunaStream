@@ -166,6 +166,18 @@
     "sync_excluded": "{n} synced games you deleted stay off the list.",
     "sync_forget": "Let them come back",
     "sync_badge": "Synced",
+    "tunaplay_title": "TunaPlay",
+    "tunaplay_found": "TunaPlay is on this PC. TunaStream keeps a tile for it (opening in its TV layout), one for each of its favourites, and a Continue tile for the game played last. They are checked every two minutes, never while someone streams.",
+    "tunaplay_missing": "TunaPlay isn't on this PC any more, or can't be found. Its tiles come back when it is.",
+    "tunaplay_tile_on": "TunaPlay's tile is on the list.",
+    "tunaplay_tile_hand": "TunaPlay is on the list as an app you added yourself, which TunaStream leaves alone.",
+    "tunaplay_tile_deleted": "TunaPlay's tile was deleted, so it stays off the list.",
+    "tunaplay_tile_soon": "TunaPlay's tile is added within two minutes.",
+    "tunaplay_continue": "{name}",
+    "tunaplay_continue_deleted": "The Continue tile was deleted, so it stays off the list.",
+    "tunaplay_continue_none": "The Continue tile appears after a game is played in TunaPlay.",
+    "tunaplay_favourites": "Favourites with tiles: {n} (up to 30).",
+    "tunaplay_bring_back": "Bring back TunaPlay's deleted tiles ({n})",
     "sync_badge_title": "Added by Keep my games in sync"
   },
   "client_card": {
