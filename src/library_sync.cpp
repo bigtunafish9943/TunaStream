@@ -485,10 +485,8 @@ namespace library_sync {
      * What TunaStream did with TunaPlay's tiles, for TunaPlay to show (Settings > On the TV):
      * from-tunastream.json in TunaPlay's folder.
      */
-    void tell_tunaplay(const fs::path &dir, const nlohmann::json &apps, const nlohmann::json &state, bool found) {
-      if (dir.empty()) {
-        return;
-      }
+    /// What became of TunaPlay's tiles: for TunaPlay (Settings > On the TV) and the Apps page
+    nlohmann::json tunaplay_summary(const nlohmann::json &apps, const nlohmann::json &state, bool found) {
       bool tile = false;
       bool hand_added = false;
       std::string carry_on;
@@ -512,7 +510,7 @@ namespace library_sync {
           removed.push_back(it.key());
         }
       }
-      nlohmann::json out {
+      return {
         {"version", PROJECT_VERSION},
         {"at", now_s()},
         {"found", found},
@@ -522,6 +520,13 @@ namespace library_sync {
         {"favourites", favourites},
         {"removed", removed},
       };
+    }
+
+    void tell_tunaplay(const fs::path &dir, const nlohmann::json &apps, const nlohmann::json &state, bool found) {
+      if (dir.empty()) {
+        return;
+      }
+      const auto out = tunaplay_summary(apps, state, found);
       std::error_code ec;
       auto partial = dir / "from-tunastream.json.part";
       {
@@ -797,6 +802,18 @@ namespace library_sync {
     out["days"] = state.value("days", 30);
     out["synced"] = state["synced"].size();
     out["excluded"] = state["excluded"].size();
+    // TunaPlay's tiles, when TunaPlay is on this PC or has tiles here
+    try {
+      auto apps_tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+      const auto apps = apps_tree.value("apps", nlohmann::json::array());
+      auto summary = tunaplay_summary(apps, state, false);
+      const auto program = game_library::find_tunaplay();
+      summary["found"] = program.has_value();
+      summary["program"] = program ? program->cmd : "";
+      out["tunaplay"] = summary;
+    } catch (const std::exception &) {
+      out["tunaplay"] = nullptr;
+    }
     std::lock_guard lg {lock};
     out["last"] = last_result;
     return out;
@@ -812,6 +829,12 @@ namespace library_sync {
     }
     if (settings.value("forgetRemoved", false)) {
       state["excluded"] = nlohmann::json::object();
+    }
+    // TunaPlay's deleted tiles only (its own, Continue, favourites)
+    if (settings.value("bringBackTunaPlay", false)) {
+      for (auto it = state["excluded"].begin(); it != state["excluded"].end();) {
+        it = is_tunaplay_key(it.key()) ? state["excluded"].erase(it) : std::next(it);
+      }
     }
     save_state(state);
     run_soon();
