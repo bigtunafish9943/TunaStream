@@ -40,6 +40,7 @@
 #include "process.h"
 #include "box_art.h"
 #include "game_library.h"
+#include "library_sync.h"
 #include "httpcommon.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -804,6 +805,9 @@ namespace proc {
     system_tray::update_tray_playing(_app.name);
 #endif
 
+    // A TunaPlay already open on the PC follows a stream of TunaPlay or of the desktop
+    library_sync::tell_tunaplay_stream(true, _app.name, _app.cmd, !_app.detached.empty(), this->virtual_display ? this->display_name : std::string {}, render_width, render_height, launch_session->device_name);
+
     return 0;
   }
 
@@ -1157,6 +1161,7 @@ namespace proc {
       system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
 #endif
     }
+    library_sync::tell_tunaplay_stream(false, {}, {}, false, {}, 0, 0, {});
 
     // Load the configured output_name first
     // to prevent the value being write to empty when the initial terminate happens
