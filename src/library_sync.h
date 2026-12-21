@@ -5,6 +5,8 @@
 #pragma once
 
 // lib includes
+#include <string>
+
 #include <nlohmann/json.hpp>
 
 namespace library_sync {
@@ -19,4 +21,11 @@ namespace library_sync {
 
   /// Sync now (on a background thread). Skipped while someone streams.
   void run_soon();
+
+  /**
+   * Tell TunaPlay a stream started or ended (streaming.json in TunaPlay's folder), so a
+   * TunaPlay already open on the PC takes its TV layout on the stream's screen when the stream
+   * is TunaPlay's or the desktop's, and goes back after. Written as the signed-in user.
+   */
+  void tell_tunaplay_stream(bool active, const std::string &app_name, const std::string &app_cmd, bool detached, const std::string &display, int width, int height, const std::string &device);
 }  // namespace library_sync

@@ -795,6 +795,52 @@ namespace library_sync {
     std::thread {loop}.detach();
   }
 
+  void tell_tunaplay_stream(bool active, const std::string &app_name, const std::string &app_cmd, bool detached, const std::string &display, int width, int height, const std::string &device) {
+    // Only an end for a start TunaPlay was told of
+    static std::mutex told_lock;
+    static bool told = false;
+    std::lock_guard lg {told_lock};
+    if (!active && !told) {
+      return;
+    }
+    try {
+      const auto shared_file = game_library::tunaplay_shared_file();
+      if (shared_file.empty()) {
+        return;
+      }
+      const auto dir = shared_file.parent_path();
+      const auto cmd = lower(app_cmd);
+      // Desktop has nothing to run; Steam Big Picture and the like only start something
+      const std::string kind = cmd.empty() ? (detached ? "other" : "desktop") : cmd.find("tunaplay.exe") == std::string::npos ? "other" : cmd.find("--launch") != std::string::npos ? "tunaplay-game" : "tunaplay";
+      nlohmann::json out {
+        {"active", active},
+        {"at", now_s()},
+        {"kind", kind},
+        {"app", app_name},
+        {"display", display},
+        {"width", width},
+        {"height", height},
+        {"device", device},
+      };
+      const auto text = out.dump(2);
+      platf::run_as_signed_in_user([&]() {
+        std::error_code ec;
+        const auto partial = dir / "streaming.json.part";
+        {
+          std::ofstream file {partial, std::ios::trunc};
+          file << text;
+          if (!file) {
+            return;
+          }
+        }
+        fs::rename(partial, dir / "streaming.json", ec);
+      });
+      told = active;
+    } catch (const std::exception &e) {
+      BOOST_LOG(debug) << "Telling TunaPlay about the stream failed: "sv << e.what();
+    }
+  }
+
   nlohmann::json status() {
     auto state = load_state();
     nlohmann::json out;
