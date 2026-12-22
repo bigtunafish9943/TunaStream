@@ -1064,6 +1064,8 @@ namespace proc {
     }
 
     BOOST_LOG(info) << "Moved ["sv << _app_name << "] to this PC's own screen"sv;
+    // It's the PC's now: its sound goes back to the PC's speakers, and its windows are left alone
+    _window_herder.reset();
     this->virtual_display = false;
     this->display_name.clear();
     this->previous_primary_display.clear();

@@ -234,6 +234,14 @@ namespace platf {
   void set_stream_audio_device(const std::wstring &) {
   }
 
+  bool app_sound_goes_to_stream() {
+    // The stream's device is made the default one here, so it hears everything
+    return true;
+  }
+
+  void app_sound_cleanup() {
+  }
+
   void privacy_screens(bool, const std::string &) {
   }
 
