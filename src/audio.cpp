@@ -207,10 +207,19 @@ namespace audio {
       if (config::stream.shared_pc && ref->sink.host != *sink) {
         // Shared PC mode: the PC keeps its own speakers; only the app's sound goes to the stream
         ref->restore_sink = false;
-        if (control->use_sink_without_default(*sink)) {
-          return;
+        if (platf::app_sound_goes_to_stream()) {
+          if (control->use_sink_without_default(*sink)) {
+            return;
+          }
+        } else {
+          // Nothing is sent to the stream's own device (the stream shows the PC's screen, say),
+          // so listening there would be silent: listen to what the PC plays instead
+          platf::set_stream_audio_device({});
+          BOOST_LOG(info) << "Shared PC mode: this stream isn't on its own screen, so it plays the PC's own sound"sv;
         }
       } else {
+        // The stream hears the PC's default device: an app kept from an earlier stream plays there too
+        platf::set_stream_audio_device({});
         // If the selected sink is different than the current one, change sinks.
         ref->restore_sink = ref->sink.host != *sink;
         if (ref->restore_sink) {

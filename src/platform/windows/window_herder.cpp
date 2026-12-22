@@ -22,8 +22,11 @@
 #include <chrono>
 #include <cmath>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -56,6 +59,35 @@ namespace platf {
     // When a streaming device's controller was last used (steady clock, milliseconds)
     std::atomic<std::int64_t> last_controller_ms {0};
 
+    // Whether a streamed app's sound is being sent to the stream (shared PC mode)
+    enum class routing_e {
+      off,  ///< Nothing sends it: no shared PC stream on its own screen
+      starting,  ///< Not known yet
+      on,  ///< It's sent
+      unsupported,  ///< This Windows can't
+    };
+    std::mutex routing_lock;
+    routing_e routing {routing_e::off};
+    const void *routing_owner = nullptr;  // the watcher that says so (a new one can overlap the old)
+
+    void set_routing(const void *owner, routing_e state) {
+      std::lock_guard lg {routing_lock};
+      if (state == routing_e::starting) {
+        routing_owner = owner;
+      } else if (routing_owner != owner) {
+        return;
+      }
+      routing = state;
+      if (state == routing_e::off) {
+        routing_owner = nullptr;
+      }
+    }
+
+    routing_e routing_now() {
+      std::lock_guard lg {routing_lock};
+      return routing;
+    }
+
     std::int64_t steady_ms() {
       return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
@@ -80,6 +112,7 @@ namespace platf {
         ro_get_activation_factory = (ro_get_activation_factory_t) GetProcAddress(combase, "RoGetActivationFactory");
         windows_create_string = (windows_create_string_t) GetProcAddress(combase, "WindowsCreateString");
         windows_delete_string = (windows_delete_string_t) GetProcAddress(combase, "WindowsDeleteString");
+        windows_string_buffer = (windows_string_buffer_t) GetProcAddress(combase, "WindowsGetStringRawBuffer");
         if (!ro_get_activation_factory || !windows_create_string || !windows_delete_string) {
           return;
         }
@@ -138,7 +171,26 @@ namespace platf {
         return ok;
       }
 
+      /// The process's own sound device as set now; empty when it has none, or Windows won't say
+      std::wstring current(DWORD pid) {
+        if (!factory || !windows_string_buffer) {
+          return {};
+        }
+        using get_t = HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, EDataFlow, ERole, void **);
+        auto get = (get_t) (*(void ***) factory)[26];
+        void *device = nullptr;
+        if (FAILED(get(factory, (UINT32) pid, eRender, eConsole, &device)) || !device) {
+          return {};
+        }
+        UINT32 length = 0;
+        const wchar_t *text = windows_string_buffer(device, &length);
+        std::wstring result = text ? std::wstring {text, length} : std::wstring {};
+        windows_delete_string(device);
+        return result;
+      }
+
     private:
+      using windows_string_buffer_t = const wchar_t *(WINAPI *)(void *, UINT32 *);
       using ro_get_activation_factory_t = HRESULT(WINAPI *)(void *, REFIID, void **);
       using windows_create_string_t = HRESULT(WINAPI *)(const wchar_t *, UINT32, void **);
       using windows_delete_string_t = HRESULT(WINAPI *)(void *);
@@ -146,6 +198,7 @@ namespace platf {
       ro_get_activation_factory_t ro_get_activation_factory = nullptr;
       windows_create_string_t windows_create_string = nullptr;
       windows_delete_string_t windows_delete_string = nullptr;
+      windows_string_buffer_t windows_string_buffer = nullptr;
       void *factory = nullptr;
     };
 
@@ -272,6 +325,7 @@ namespace platf {
     struct process_info_t {
       FILETIME created {};
       std::wstring exe;  // lower case file name, e.g. steam.exe
+      std::wstring path;  // the whole path, lower case
     };
 
     bool process_info(DWORD pid, process_info_t &info) {
@@ -286,15 +340,15 @@ namespace platf {
       if (!GetProcessTimes(process, &info.created, &exited, &kernel, &user)) {
         return false;
       }
-      wchar_t path[MAX_PATH] {};
-      DWORD size = MAX_PATH;
+      wchar_t path[1024] {};
+      DWORD size = (DWORD) std::size(path);
       if (QueryFullProcessImageNameW(process, 0, path, &size)) {
-        std::wstring full(path, size);
-        auto slash = full.find_last_of(L"\\/");
-        info.exe = slash == std::wstring::npos ? full : full.substr(slash + 1);
-        for (auto &c : info.exe) {
+        info.path.assign(path, size);
+        for (auto &c : info.path) {
           c = static_cast<wchar_t>(towlower(c));
         }
+        auto slash = info.path.find_last_of(L"\\/");
+        info.exe = slash == std::wstring::npos ? info.path : info.path.substr(slash + 1);
       }
       return true;
     }
@@ -392,6 +446,181 @@ namespace platf {
       return false;
     }
 
+    /**
+     * The programs whose sound was sent to a stream and hasn't been put back yet, by path, with the
+     * device it was sent to. Windows keeps that setting for the program, not only for the run it
+     * was made in, and only takes a change while the program runs. So one that closed before the
+     * stream ended (or TunaStream itself stopping) would leave the game silent at the PC from then
+     * on. The list is kept in a file, and each program is put back the next time it runs.
+     */
+    class sent_programs_t {
+    public:
+      void add(const std::wstring &path, const std::wstring &device) {
+        if (path.empty()) {
+          return;
+        }
+        std::lock_guard lg {lock};
+        load();
+        auto &sent_to = programs[path];
+        if (sent_to != device) {
+          sent_to = device;
+          save();
+        }
+      }
+
+      void remove(const std::wstring &path) {
+        std::lock_guard lg {lock};
+        load();
+        if (programs.erase(path)) {
+          save();
+        }
+      }
+
+      std::map<std::wstring, std::wstring> all() {
+        std::lock_guard lg {lock};
+        load();
+        return programs;
+      }
+
+    private:
+      static std::filesystem::path file() {
+        return appdata() / "sound_sent_to_stream.txt";
+      }
+
+      // One program a line: the device, a tab, the path
+      void load() {
+        if (loaded) {
+          return;
+        }
+        loaded = true;
+        std::ifstream in {file(), std::ios::binary};
+        for (std::string line; std::getline(in, line);) {
+          const auto tab = line.find('\t');
+          if (tab != std::string::npos && tab + 1 < line.size()) {
+            programs[from_utf8(line.substr(tab + 1))] = from_utf8(line.substr(0, tab));
+          }
+        }
+      }
+
+      void save() {
+        std::error_code ec;
+        if (programs.empty()) {
+          std::filesystem::remove(file(), ec);
+          return;
+        }
+        std::ofstream out {file(), std::ios::binary | std::ios::trunc};
+        for (const auto &[path, device] : programs) {
+          out << to_utf8(device) << '\t' << to_utf8(path) << '\n';
+        }
+        if (!out) {
+          BOOST_LOG(warning) << "Shared PC mode: couldn't note which programs' sound was sent to the stream"sv;
+        }
+      }
+
+      std::mutex lock;
+      bool loaded = false;
+      std::map<std::wstring, std::wstring> programs;
+    };
+
+    // Never destroyed: the thread below may still use it while the program closes
+    sent_programs_t &sent_programs() {
+      static auto *programs = new sent_programs_t;
+      return *programs;
+    }
+
+    /// A running program's sound back on the PC's own device. False to try again later.
+    bool put_sound_back(app_audio_routing_t &audio, DWORD pid, const std::wstring &path, const std::wstring &sent_to) {
+      const auto lower = [](std::wstring text) {
+        for (auto &c : text) {
+          c = static_cast<wchar_t>(towlower(c));
+        }
+        return text;
+      };
+      const auto now = lower(audio.current(pid));
+      if (!now.empty() && !sent_to.empty() && now.find(lower(sent_to)) == std::wstring::npos) {
+        // Someone has picked another device for it since: that stays
+        sent_programs().remove(path);
+        return true;
+      }
+      if (!audio.route(pid, {})) {
+        return false;
+      }
+      sent_programs().remove(path);
+      return true;
+    }
+
+    std::atomic_bool putting_back {false};
+
+    /// While programs are waiting to be put back: watches for them to run. Ends when none are left.
+    void put_back_when_they_run() {
+      if (sent_programs().all().empty() || putting_back.exchange(true)) {
+        return;
+      }
+      std::thread([]() {
+        const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        {
+          auto audio = std::make_unique<app_audio_routing_t>();
+          while (true) {
+            std::this_thread::sleep_for(2s);
+            auto waiting = sent_programs().all();
+            if (waiting.empty()) {
+              break;
+            }
+            if (routing_now() != routing_e::off) {
+              // A stream is sending sound: its watcher looks after these meanwhile
+              continue;
+            }
+            if (!*audio) {
+              // Windows isn't ready yet (just started, nobody signed in)
+              std::this_thread::sleep_for(30s);
+              audio = std::make_unique<app_audio_routing_t>();
+              continue;
+            }
+            HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == INVALID_HANDLE_VALUE) {
+              continue;
+            }
+            std::set<std::wstring> names;
+            for (const auto &[path, device] : waiting) {
+              names.insert(path.substr(path.find_last_of(L"\\/") + 1));
+            }
+            PROCESSENTRY32W entry {};
+            entry.dwSize = sizeof(entry);
+            for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+              std::wstring name {entry.szExeFile};
+              for (auto &c : name) {
+                c = static_cast<wchar_t>(towlower(c));
+              }
+              process_info_t proc;
+              if (!names.count(name) || !process_info(entry.th32ProcessID, proc)) {
+                continue;
+              }
+              const auto found = waiting.find(proc.path);
+              if (found != waiting.end() && put_sound_back(*audio, entry.th32ProcessID, found->first, found->second)) {
+                BOOST_LOG(info) << "Shared PC mode: "sv << to_utf8(proc.exe) << "'s sound is back on the PC's own device"sv;
+                waiting.erase(found);
+              }
+            }
+            CloseHandle(snapshot);
+            // A program that's no longer on the PC has nothing to put back
+            for (const auto &[path, device] : waiting) {
+              // (unless its whole drive is away, which may come back)
+              std::error_code ec;
+              if (std::filesystem::exists(std::filesystem::path {path}.root_path(), ec) && !std::filesystem::exists(path, ec) && !ec) {
+                sent_programs().remove(path);
+              }
+            }
+          }
+        }
+        if (com) {
+          CoUninitialize();
+        }
+        putting_back = false;
+        // One added in the moment between
+        put_back_when_they_run();
+      }).detach();
+    }
+
     // Moves a window onto the target display, keeping it maximised or full screen if it was
     void move_to(HWND hwnd, const RECT &target) {
       RECT rect {};
@@ -438,6 +667,9 @@ namespace platf {
         GetSystemTimeAsFileTime(&now);
         // A little slack: the app's first process can start a moment before this runs
         launched_at = to_u64(now) - 20'000'000ull;  // 2 seconds, in 100 ns units
+        if (shared) {
+          set_routing(this, routing_e::starting);
+        }
         worker = std::thread([this]() {
           run();
         });
@@ -447,6 +679,11 @@ namespace platf {
         stop = true;
         if (worker.joinable()) {
           worker.join();
+        }
+        if (shared) {
+          set_routing(this, routing_e::off);
+          // Any that closed before the stream did
+          put_back_when_they_run();
         }
       }
 
@@ -460,6 +697,7 @@ namespace platf {
           std::unique_ptr<app_audio_routing_t> audio;
           if (shared) {
             audio = std::make_unique<app_audio_routing_t>();
+            set_routing(this, *audio ? routing_e::on : routing_e::unsupported);
           }
           auto next_audio = std::chrono::steady_clock::now();
           const auto until = std::chrono::steady_clock::now() + watch_for;
@@ -488,12 +726,7 @@ namespace platf {
 
           // Back to the PC's own speakers for everything that was sent to the stream
           if (audio && *audio) {
-            for (DWORD pid : routed) {
-              audio->route(pid, {});
-            }
-            if (!routed.empty()) {
-              BOOST_LOG(info) << "Shared PC mode: sound of "sv << routed.size() << " program(s) back on the PC's own device"sv;
-            }
+            put_routed_back(*audio);
           }
         }
         if (com) {
@@ -729,29 +962,83 @@ namespace platf {
         return true;
       }
 
+      /// Back to the PC's own device for each program sent to the stream that's still running. One
+      /// that has closed stays on the list, to be put back when it next runs.
+      void put_routed_back(app_audio_routing_t &audio) {
+        std::size_t back = 0;
+        std::set<std::wstring> closed;
+        for (const auto &[pid, run] : routed) {
+          process_info_t proc;
+          // (a number can be another program's by now)
+          if (process_info(pid, proc) && to_u64(proc.created) == run.created && put_sound_back(audio, pid, run.path, routed_to)) {
+            ++back;
+          } else {
+            closed.insert(run.path);
+          }
+        }
+        for (const auto &path : closed) {
+          // Still noted, unless another run of the same program was just put back
+          if (sent_programs().all().count(path)) {
+            BOOST_LOG(info) << "Shared PC mode: "sv << to_utf8(path.substr(path.find_last_of(L"\\/") + 1))
+                            << " closed before the stream did; its sound goes back when it next runs"sv;
+          }
+        }
+        if (back) {
+          BOOST_LOG(info) << "Shared PC mode: sound of "sv << back << " program(s) back on the PC's own device"sv;
+        }
+        routed.clear();
+      }
+
       void route_sound(app_audio_routing_t &audio) {
         const auto device = current_stream_audio_device();
+        if (device != routed_to) {
+          // The stream listens to something else now (the PC's own sound, say): start again
+          put_routed_back(audio);
+          checked.clear();
+          routed_to = device;
+        }
         if (device.empty()) {
           return;
         }
+        const auto waiting = sent_programs().all();
         for (DWORD pid : processes_with_sound()) {
-          if (routed.count(pid) || checked.count(pid) || pid == GetCurrentProcessId()) {
+          if (pid == GetCurrentProcessId()) {
             continue;
           }
           process_info_t proc;
           if (!process_info(pid, proc)) {
             continue;
           }
-          if (!belongs_to_stream(pid, proc) || is_steam(proc.exe)) {
-            // Steam's own sounds are the person at the PC's too; leave them
-            checked.insert(pid);
+          const auto created = to_u64(proc.created);
+          if (const auto known = routed.find(pid); known != routed.end() && known->second.created == created) {
             continue;
           }
+          if (const auto known = checked.find(pid); known != checked.end() && known->second == created) {
+            continue;
+          }
+          if (!belongs_to_stream(pid, proc) || is_steam(proc.exe)) {
+            // Steam's own sounds are the person at the PC's too; leave them. A game of theirs that
+            // an earlier stream left silent gets its sound back (unless this stream runs it too).
+            const auto left = waiting.find(proc.path);
+            const bool streamed_too = std::any_of(routed.begin(), routed.end(), [&](const auto &r) {
+              return r.second.path == proc.path;
+            });
+            if (left == waiting.end() || streamed_too || put_sound_back(audio, pid, left->first, left->second)) {
+              checked[pid] = created;
+            }
+            continue;
+          }
+          // Noted first, so it's put back even if TunaStream stops the moment after
+          const bool was_waiting = waiting.count(proc.path) != 0;
+          sent_programs().add(proc.path, device);
           if (audio.route(pid, device)) {
-            routed.insert(pid);
+            routed[pid] = {created, proc.path};
             BOOST_LOG(info) << "Shared PC mode: "sv << to_utf8(proc.exe) << "'s sound goes to the stream"sv;
           } else {
-            checked.insert(pid);
+            if (!was_waiting) {
+              sent_programs().remove(proc.path);
+            }
+            checked[pid] = created;
           }
         }
       }
@@ -834,8 +1121,13 @@ namespace platf {
       bool shared;
       std::int64_t next_focus_try_ms = 0;
       bool focus_logged = false;
-      std::set<DWORD> routed;  // processes whose sound was sent to the stream
-      std::set<DWORD> checked;  // processes looked at and left alone
+      struct run_t {
+        std::uint64_t created;
+        std::wstring path;
+      };
+      std::map<DWORD, run_t> routed;  // processes whose sound was sent to the stream
+      std::wstring routed_to;  // the device it was sent to
+      std::map<DWORD, std::uint64_t> checked;  // processes looked at and left alone, and when they started
       std::uint64_t launched_at = 0;
       std::set<HWND> existing;
       std::map<HWND, int> move_count;
@@ -884,5 +1176,17 @@ namespace platf {
   void set_stream_audio_device(const std::wstring &device_id) {
     std::lock_guard lg {stream_audio_lock};
     stream_audio_device = device_id;
+  }
+
+  bool app_sound_goes_to_stream() {
+    // Known a moment after the app is launched, which is well before a device asks for its sound
+    for (int i = 0; i < 60 && routing_now() == routing_e::starting; ++i) {
+      std::this_thread::sleep_for(50ms);
+    }
+    return routing_now() == routing_e::on;
+  }
+
+  void app_sound_cleanup() {
+    put_back_when_they_run();
   }
 }  // namespace platf

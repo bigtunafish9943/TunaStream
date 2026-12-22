@@ -994,6 +994,16 @@ namespace platf {
   /// The sound device the stream captures in shared PC mode (Windows endpoint id), or empty.
   void set_stream_audio_device(const std::wstring &device_id);
 
+  /**
+   * @brief Shared PC mode: whether the streamed app's sound is being sent to the stream's device.
+   * @details False when the stream shows the PC's own screen (its virtual display couldn't be
+   *          made, for one) or Windows can't do it: the stream then has to listen to the PC itself.
+   */
+  bool app_sound_goes_to_stream();
+
+  /// At start-up: programs whose sound an earlier run left on the stream's device get it back when they run.
+  void app_sound_cleanup();
+
   /// A streaming device's controller was used just now (shared PC mode gives the game focus back).
   void note_controller_input();
 
