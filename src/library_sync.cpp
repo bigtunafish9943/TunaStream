@@ -567,17 +567,35 @@ namespace library_sync {
 
       auto tile = apps.end();
       bool same_name = false;
+      bool hand_tile_fixed = false;
       for (auto it = apps.begin(); it != apps.end(); ++it) {
         if (it->value("tuna-sync", "") == TUNAPLAY_KEY) {
           tile = it;
         } else if (lower(it->value("name", "")) == "tunaplay") {
-          same_name = true;  // Added by hand: that one is the user's, leave everything alone
+          // Added by hand: that one is the user's and stands in for TunaStream's own tile. Only
+          // this is put right: one that runs TunaPlay.exe with nothing after it (as one picked
+          // from the Start menu does) gets --tv, so it opens in its layout for the TV, like
+          // TunaStream's own tile. Anything else about it stays as the user set it.
+          same_name = true;
+          const auto cmd = it->value("cmd", "");
+          const auto lcmd = lower(cmd);
+          const auto at = lcmd.rfind("tunaplay.exe");
+          if (at != std::string::npos) {
+            auto rest = cmd.substr(at + std::string("tunaplay.exe").size());
+            if (!rest.empty() && rest.front() == '"') {
+              rest.erase(0, 1);
+            }
+            if (rest.find_first_not_of(" \t") == std::string::npos) {
+              (*it)["cmd"] = cmd.substr(0, cmd.find_last_not_of(" \t") + 1) + " --tv";
+              hand_tile_fixed = true;
+            }
+          }
         }
       }
 
-      bool changed = false;
+      bool changed = hand_tile_fixed;
       bool state_changed = false;
-      const char *what = "";
+      const char *what = hand_tile_fixed ? "the TunaPlay tile added by hand now opens TunaPlay for the TV (--tv)" : "";
       if (tile != apps.end()) {
         if (!found) {
           apps.erase(tile);
